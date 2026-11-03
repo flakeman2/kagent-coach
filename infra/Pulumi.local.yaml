@@ -1,0 +1,7 @@
+# Local k3d stack (`just up` creates the cluster `kagent-coach`).
+# The OpenRouter key comes from `pulumi config set --secret openrouterApiKey` or, for `just up`,
+# the OPENROUTER_API_KEY environment variable. Slack is optional: see the README.
+config:
+  kagent-coach:kubeContext: k3d-kagent-coach
+  kagent-coach:image: kagent-coach:dev
+  kagent-coach:ui: "true"

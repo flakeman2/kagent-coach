@@ -1,0 +1,6 @@
+name: kagent-coach
+description: A running coach as a kagent agent (kagent + the coach service)
+runtime:
+  name: python
+  options:
+    toolchain: uv
