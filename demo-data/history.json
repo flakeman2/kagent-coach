@@ -1,0 +1,136 @@
+[
+ {
+  "days_ago": 27,
+  "time": "07:10",
+  "type": "Run",
+  "duration_min": 35,
+  "name": "Easy run",
+  "distance_km": 5.9,
+  "avg_hr": 138
+ },
+ {
+  "days_ago": 25,
+  "time": "06:45",
+  "type": "Strength",
+  "duration_min": 25,
+  "name": "Strength"
+ },
+ {
+  "days_ago": 24,
+  "time": "17:30",
+  "type": "Run",
+  "duration_min": 40,
+  "name": "Easy run",
+  "distance_km": 6.8,
+  "avg_hr": 141
+ },
+ {
+  "days_ago": 22,
+  "time": "06:30",
+  "type": "Run",
+  "duration_min": 62,
+  "name": "Long run",
+  "distance_km": 10.1,
+  "avg_hr": 143,
+  "notes": "felt good, calves a bit tight after"
+ },
+ {
+  "days_ago": 20,
+  "time": "06:30",
+  "type": "Run",
+  "duration_min": 35,
+  "name": "Easy run",
+  "distance_km": 6.0,
+  "avg_hr": 139
+ },
+ {
+  "days_ago": 19,
+  "time": "06:30",
+  "type": "Strength",
+  "duration_min": 20,
+  "name": "Strength"
+ },
+ {
+  "days_ago": 17,
+  "time": "07:10",
+  "type": "Run",
+  "duration_min": 42,
+  "name": "Easy run",
+  "distance_km": 7.2,
+  "avg_hr": 150,
+  "notes": "pushed the last 10 min"
+ },
+ {
+  "days_ago": 15,
+  "time": "06:30",
+  "type": "Run",
+  "duration_min": 70,
+  "name": "Long run",
+  "distance_km": 11.4,
+  "avg_hr": 144
+ },
+ {
+  "days_ago": 13,
+  "time": "06:45",
+  "type": "Run",
+  "duration_min": 38,
+  "name": "Easy run",
+  "distance_km": 6.5,
+  "avg_hr": 140
+ },
+ {
+  "days_ago": 11,
+  "time": "06:30",
+  "type": "Run",
+  "duration_min": 40,
+  "name": "Easy run",
+  "distance_km": 6.9,
+  "avg_hr": 142
+ },
+ {
+  "days_ago": 8,
+  "time": "06:30",
+  "type": "Run",
+  "duration_min": 75,
+  "name": "Long run",
+  "distance_km": 12.2,
+  "avg_hr": 146,
+  "notes": "hilly route, strong finish"
+ },
+ {
+  "days_ago": 6,
+  "time": "17:30",
+  "type": "Strength",
+  "duration_min": 25,
+  "name": "Strength"
+ },
+ {
+  "days_ago": 5,
+  "time": "17:30",
+  "type": "Run",
+  "duration_min": 30,
+  "name": "Easy run",
+  "distance_km": 5.1,
+  "avg_hr": 137,
+  "notes": "short on time"
+ },
+ {
+  "days_ago": 3,
+  "time": "06:30",
+  "type": "Run",
+  "duration_min": 45,
+  "name": "Easy run",
+  "distance_km": 7.6,
+  "avg_hr": 145
+ },
+ {
+  "days_ago": 1,
+  "time": "06:45",
+  "type": "Run",
+  "duration_min": 80,
+  "name": "Long run",
+  "distance_km": 13.0,
+  "avg_hr": 147,
+  "notes": "last 20 min were hard"
+ }
+]

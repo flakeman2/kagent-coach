@@ -1,0 +1,8 @@
+{
+  "type": "Run",
+  "name": "Lunch run",
+  "duration_min": 42,
+  "distance_km": 7.1,
+  "avg_hr": 144,
+  "notes": "legs heavy for the first 15 min, then fine"
+}

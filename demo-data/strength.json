@@ -1,0 +1,6 @@
+{
+  "type": "Strength",
+  "name": "Home strength",
+  "duration_min": 25,
+  "source": "manual"
+}
