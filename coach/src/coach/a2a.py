@@ -1,0 +1,70 @@
+"""Talking to the coach agent over A2A (JSON-RPC message/send to the kagent controller).
+
+Every sender (webhook, CronJob, Slack bot) uses the same contextId, so everything lands in one
+kagent session. That session's compaction summary is the coach's long-term memory.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+
+import httpx
+
+from .store import Store
+
+log = logging.getLogger(__name__)
+
+# kagent gives every agent a built-in `ask_user` tool. Called over A2A, it parks the turn as
+# `input-required` waiting for a UI to answer, and an unanswered call pins ADK compaction to the
+# events before it, forever: the prompt grows without bound. So the sender answers it in the
+# same turn with this, and the coach finishes and asks in plain text instead.
+ASK_USER_ANSWER = ("Nobody is here to answer this right now. Make the sensible call yourself, say what you "
+                   "assumed, and put the question to the athlete in your reply so they can correct it.")
+
+TURN_TIMEOUT_S = 300
+
+
+class CoachError(RuntimeError):
+    pass
+
+
+def _send(url: str, session: str, parts: list[dict], task_id: str | None = None) -> dict:
+    msg = {"role": "user", "messageId": str(uuid.uuid4()), "contextId": session, "parts": parts}
+    if task_id:
+        msg["taskId"] = task_id
+    body = {"jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {"message": msg}}
+    r = httpx.post(url, json=body, timeout=TURN_TIMEOUT_S)
+    r.raise_for_status()
+    d = r.json()
+    if d.get("error"):
+        raise CoachError(f"a2a error: {d['error'].get('message')}")
+    return d.get("result") or {}
+
+
+def reply_text(result: dict) -> str:
+    texts = [p.get("text", "") for a in result.get("artifacts") or [] for p in a.get("parts") or []
+             if p.get("kind") == "text"]
+    if not any(t.strip() for t in texts):  # input-required: the words are in status.message
+        msg = (result.get("status") or {}).get("message") or {}
+        texts = [p.get("text", "") for p in msg.get("parts") or [] if p.get("kind") == "text"]
+    return "".join(texts).strip()
+
+
+def ask_coach(store: Store, url: str, session: str, text: str) -> str:
+    """One turn: send `text` into the session, return the coach's final words."""
+    with store.turn_lock():
+        result = _send(url, session, [{"kind": "text", "text": text}])
+        state = (result.get("status") or {}).get("state")
+        if state == "input-required":
+            log.info("coach called ask_user; answering it so the turn (and compaction) can finish")
+            answer = [{"kind": "data", "data": {"decision_type": "approve",
+                                                "ask_user_answers": [{"answer": [ASK_USER_ANSWER]}]}}]
+            result = _send(url, session, answer, task_id=result.get("id"))
+            state = (result.get("status") or {}).get("state")
+    if state not in ("completed", "input-required"):
+        raise CoachError(f"coach task ended {state!r}")
+    reply = reply_text(result)
+    if not reply:
+        raise CoachError("coach replied with no text")
+    return reply

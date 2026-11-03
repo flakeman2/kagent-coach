@@ -1,0 +1,114 @@
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from coach import a2a
+from coach.schema import ActivityEvent
+from coach.slack_bot import accept
+
+DEMO = Path(__file__).resolve().parents[2] / "demo-data"
+
+
+def test_demo_payloads_validate():
+    for name in ("run.json", "strength.json"):
+        ev = ActivityEvent.model_validate(json.loads((DEMO / name).read_text()))
+        assert ev.duration_min > 0
+
+
+def test_defaults_and_extra_fields():
+    ev = ActivityEvent.model_validate({"duration_min": 30, "vendor_field": {"x": 1}})
+    assert ev.type == "Run" and ev.source == "webhook"
+    now = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
+    assert ev.start_or_default(now) == datetime(2026, 11, 3, 11, 30, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("bad", [
+    {},  # duration required
+    {"duration_min": 0},
+    {"duration_min": 30, "type": "Marathon"},
+    {"duration_min": 30, "avg_hr": 400},
+    {"duration_min": 30, "start": "2026-11-03T07:00:00"},  # no offset
+    {"duration_min": 30, "distance_km": -1},
+])
+def test_rejects(bad):
+    with pytest.raises(ValidationError):
+        ActivityEvent.model_validate(bad)
+
+
+def test_history_rows_are_well_formed():
+    rows = json.loads((DEMO / "history.json").read_text())
+    assert len(rows) >= 10
+    for r in rows:
+        ActivityEvent.model_validate({k: v for k, v in r.items() if k not in ("days_ago", "time")})
+
+
+def test_reply_text_reads_artifacts_then_status():
+    done = {"artifacts": [{"parts": [{"kind": "text", "text": "Easy 30 today."}]}], "status": {"state": "completed"}}
+    assert a2a.reply_text(done) == "Easy 30 today."
+    asking = {"artifacts": [], "status": {"state": "input-required",
+                                          "message": {"parts": [{"kind": "text", "text": "Which day?"}]}}}
+    assert a2a.reply_text(asking) == "Which day?"
+
+
+class _S:
+    slack_user_id = "U1"
+    slack_channel_id = "C1"
+
+
+def test_slack_filter():
+    s = _S()
+    assert accept({"user": "U1", "channel": "C1", "text": "hi"}, s)
+    assert accept({"user": "U1", "channel": "D9", "channel_type": "im", "text": "hi"}, s)
+    assert not accept({"user": "U2", "channel": "C1", "text": "hi"}, s)
+    assert not accept({"user": "U1", "channel": "C2", "text": "hi"}, s)
+    assert not accept({"user": "U1", "channel": "C1", "text": "hi", "bot_id": "B1"}, s)
+    assert not accept({"user": "U1", "channel": "C1", "text": "x", "subtype": "message_changed"}, s)
+
+
+# --- the HTTP endpoint, with a stub store and no model ------------------------------------------
+
+class _Store:
+    def __init__(self):
+        self.rows = {}
+
+    def add_activity(self, **kw):
+        ext = kw.get("external_id")
+        for i, r in self.rows.items():
+            if ext and r.get("external_id") == ext:
+                return i, False
+        i = len(self.rows) + 1
+        self.rows[i] = kw
+        return i, True
+
+
+@pytest.fixture
+def client(monkeypatch):
+    from starlette.testclient import TestClient
+
+    from coach import config, server
+
+    monkeypatch.setattr(server, "activity_turn", lambda s, store, poster, aid: f"review of {aid}")
+    store = _Store()
+    app = server.create_server(config.load(), store, poster=None).streamable_http_app()
+    with TestClient(app) as c:
+        c.store = store
+        yield c
+
+
+def test_event_endpoint(client):
+    body = json.loads((DEMO / "run.json").read_text())
+    r = client.post("/event?wait=1", json=body)
+    assert r.status_code == 200 and r.json() == {"status": "reviewed", "activity_id": 1, "reply": "review of 1"}
+    assert client.store.rows[1]["duration_min"] == body["duration_min"]
+
+    assert client.post("/event", json={**body, "id": "x1"}).status_code == 202
+    assert client.post("/event", json={**body, "id": "x1"}).json()["status"] == "duplicate"
+
+    bad = client.post("/event", json={"duration_min": -5})
+    assert bad.status_code == 422 and bad.json()["error"] == "invalid activity"
+    future = client.post("/event", json={"duration_min": 30, "start": "2099-01-01T07:00:00Z"})
+    assert future.status_code == 422
+    assert client.get("/healthz").text == "ok"
