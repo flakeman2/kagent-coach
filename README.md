@@ -48,7 +48,7 @@ just ui                           # kagent UI at http://localhost:8080
 just down
 ```
 
-`just up` keeps Pulumi state in `.pulumi-state/`, so you don't need a Pulumi Cloud account. To use your own backend, set `PULUMI_BACKEND_URL` and `PULUMI_CONFIG_PASSPHRASE`.
+`just up` keeps Pulumi state in `.pulumi-state/`, so you don't need a Pulumi Cloud account. To use your own backend, set `PULUMI_BACKEND_URL` and `PULUMI_CONFIG_PASSPHRASE`. The first `just up` writes the new stack's `encryptionsalt` into `infra/Pulumi.local.yaml`; that change is expected.
 
 Stack config (`cd infra && pulumi config set <key> <value> --stack local`):
 
