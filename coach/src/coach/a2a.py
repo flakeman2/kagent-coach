@@ -1,4 +1,4 @@
-"""Talking to the coach agent over A2A (JSON-RPC message/send to the kagent controller).
+"""Talking to the coach agent over A2A (JSON-RPC SendMessage to the kagent controller).
 
 Every sender (webhook, CronJob, Slack bot) uses the same contextId, so everything lands in one
 kagent session. That session's compaction summary is the coach's long-term memory.
@@ -28,30 +28,43 @@ TURN_TIMEOUT_S = 300
 # the 0.10 client never sent this header.
 A2A_HEADERS = {"A2A-Version": "1.0"}
 
+# A2A 1.0 wire names (a2a-go v2, as shipped in kagent 1.0): the JSON-RPC method
+# mirrors the gRPC binding (SendMessage, not message/send), roles and task
+# states are the proto enum names, and parts are flat — the discriminator is
+# which key is present, there is no "kind" field.
+ROLE_USER = "ROLE_USER"
+STATE_COMPLETED = "TASK_STATE_COMPLETED"
+STATE_INPUT_REQUIRED = "TASK_STATE_INPUT_REQUIRED"
+
 
 class CoachError(RuntimeError):
     pass
 
 
 def _send(url: str, session: str, parts: list[dict], task_id: str | None = None) -> dict:
-    msg = {"role": "user", "messageId": str(uuid.uuid4()), "contextId": session, "parts": parts}
+    msg = {"role": ROLE_USER, "messageId": str(uuid.uuid4()), "contextId": session, "parts": parts}
     if task_id:
         msg["taskId"] = task_id
-    body = {"jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {"message": msg}}
+    body = {"jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": {"message": msg}}
     r = httpx.post(url, json=body, headers=A2A_HEADERS, timeout=TURN_TIMEOUT_S)
     r.raise_for_status()
     d = r.json()
     if d.get("error"):
         raise CoachError(f"a2a error: {d['error'].get('message')}")
-    return d.get("result") or {}
+    # The result arrives in a single-key envelope: {"task": {...}} or {"message": {...}}.
+    result = d.get("result") or {}
+    for key in ("task", "message"):
+        if isinstance(result.get(key), dict):
+            return result[key]
+    return result
 
 
 def reply_text(result: dict) -> str:
-    texts = [p.get("text", "") for a in result.get("artifacts") or [] for p in a.get("parts") or []
-             if p.get("kind") == "text"]
+    # Parts are flat in A2A 1.0: a text part is {"text": "..."}; data parts have no "text" key.
+    texts = [p.get("text", "") for a in result.get("artifacts") or [] for p in a.get("parts") or []]
     if not any(t.strip() for t in texts):  # input-required: the words are in status.message
         msg = (result.get("status") or {}).get("message") or {}
-        texts = [p.get("text", "") for p in msg.get("parts") or [] if p.get("kind") == "text"]
+        texts = [p.get("text", "") for p in msg.get("parts") or []]
     return "".join(texts).strip()
 
 
@@ -70,15 +83,15 @@ def ask_coach(store: Store, url: str, session: str, text: str) -> str:
             "in both pod specs)."
         ) from None
     with store.turn_lock():
-        result = _send(url, session, [{"kind": "text", "text": text}])
+        result = _send(url, session, [{"text": text}])
         state = (result.get("status") or {}).get("state")
-        if state == "input-required":
+        if state == STATE_INPUT_REQUIRED:
             log.info("coach called ask_user; answering it so the turn (and compaction) can finish")
-            answer = [{"kind": "data", "data": {"decision_type": "approve",
-                                                "ask_user_answers": [{"answer": [ASK_USER_ANSWER]}]}}]
+            answer = [{"data": {"decision_type": "approve",
+                                "ask_user_answers": [{"answer": [ASK_USER_ANSWER]}]}}]
             result = _send(url, session, answer, task_id=result.get("id"))
             state = (result.get("status") or {}).get("state")
-    if state not in ("completed", "input-required"):
+    if state not in (STATE_COMPLETED, STATE_INPUT_REQUIRED):
         raise CoachError(f"coach task ended {state!r}")
     reply = reply_text(result)
     if not reply:

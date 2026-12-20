@@ -46,11 +46,47 @@ def test_history_rows_are_well_formed():
 
 
 def test_reply_text_reads_artifacts_then_status():
-    done = {"artifacts": [{"parts": [{"kind": "text", "text": "Easy 30 today."}]}], "status": {"state": "completed"}}
+    done = {"artifacts": [{"parts": [{"text": "Easy 30 today."}]}], "status": {"state": "TASK_STATE_COMPLETED"}}
     assert a2a.reply_text(done) == "Easy 30 today."
-    asking = {"artifacts": [], "status": {"state": "input-required",
-                                          "message": {"parts": [{"kind": "text", "text": "Which day?"}]}}}
+    asking = {"artifacts": [], "status": {"state": "TASK_STATE_INPUT_REQUIRED",
+                                          "message": {"parts": [{"text": "Which day?"}]}}}
     assert a2a.reply_text(asking) == "Which day?"
+
+
+class _Resp:
+    status_code = 200
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return {"jsonrpc": "2.0", "id": 1, "result": {"task": {"id": "t1",
+                                                               "status": {"state": "TASK_STATE_COMPLETED"},
+                                                               "artifacts": [{"parts": [{"text": "hi"}]}]}}}
+
+
+def test_send_speaks_a2a_1_0_wire_names(monkeypatch):
+    """The v0 names (message/send, role "user", "kind"-tagged parts) are hard
+    server-side errors on kagent 1.0 — pin the shapes this client must send."""
+    sent = {}
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        sent.update(url=url, body=json, headers=headers)
+        return _Resp()
+
+    monkeypatch.setattr(a2a.httpx, "post", fake_post)
+    session = "01a294f6-ca78-772a-816b-4b25849e0c06"
+    result = a2a._send("http://x/agents/kagent/coach", session, [{"text": "hello"}], task_id="t0")
+
+    body = sent["body"]
+    assert body["method"] == "SendMessage"
+    msg = body["params"]["message"]
+    assert msg["role"] == "ROLE_USER"
+    assert msg["contextId"] == session
+    assert msg["taskId"] == "t0"
+    assert msg["parts"] == [{"text": "hello"}]
+    assert sent["headers"]["A2A-Version"] == "1.0"
+    assert result["id"] == "t1"  # unwrapped from the {"task": ...} envelope
 
 
 class _S:
