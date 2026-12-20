@@ -5,7 +5,7 @@
   chat <text>          talk to the coach as the athlete, print the reply (no Slack needed)
   slack                Slack Socket Mode bot (only deployed when Slack tokens are configured)
   seed [file|-]        replace activities with demo history (JSON list, see demo-data/)
-  memory               print the latest compaction summary of the session
+  memory               print the session's transcript, read back over the gateway
 """
 
 from __future__ import annotations
@@ -16,10 +16,8 @@ import logging
 import sys
 from datetime import datetime, time, timedelta
 
-import psycopg
-
 from . import config
-from .a2a import ask_coach
+from .a2a import ask_coach, list_turns, reply_text
 from .poster import Poster
 from .store import Store, ensure_database
 from .turns import scheduled_turn
@@ -49,20 +47,47 @@ def seed(store: Store, rows: list[dict], reset_workspace: bool, seed_dir) -> int
     return len(rows)
 
 
+USAGE_EXT = "https://kagent.dev/extensions/usage/v1"
+RECENT_TURNS = 3
+
+
+def _fmt_ts(ts: str | None) -> str:
+    return (ts or "").replace("T", " ")[:16]
+
+
+def _user_text(task: dict) -> str:
+    return "".join(p.get("text", "") for m in task.get("history") or [] if m.get("role") == "ROLE_USER"
+                   for p in m.get("parts") or []).strip()
+
+
 def memory(s: config.Settings) -> int:
-    with psycopg.connect(s.kagent_database_url) as c:
-        rows = c.execute("SELECT created_at, data::jsonb FROM event WHERE session_id = %s ORDER BY created_at",
-                         (s.session,)).fetchall()
-    comps = []
-    for created, ev in rows:
-        comp = (ev.get("actions") or {}).get("compaction")
-        if comp and comp.get("compacted_content"):
-            text = "\n".join(p.get("text", "") for p in comp["compacted_content"].get("parts") or [])
-            comps.append((created, text))
-    print(f"session {s.session!r}: {len(rows)} events, {len(comps)} compactions")
-    if comps:
-        created, text = comps[-1]
-        print(f"\nlatest compaction ({created:%Y-%m-%d %H:%M} UTC):\n\n{text}")
+    """Print the session's two-way transcript, read back over the A2A gateway.
+
+    kagent 1.0 keeps the ADK-level session (tool calls, compaction summaries) in
+    a SQLite DB inside the actor's sandbox; nothing outside the actor can read
+    it - the controller's SessionService exposes no event access. What it does
+    serve, over the same gateway the senders talk to, is the A2A projection of
+    every turn (ListTasks with artifacts): what the athlete/webhook/check-in
+    said and what the coach replied, plus per-turn token usage.
+    """
+    turns = list_turns(s.a2a_url, s.session)
+    print(f"session {s.session}: {len(turns)} turn(s)")
+    if not turns:
+        print("no turns yet - send something first (coach chat, a check-in, or a webhook event)")
+        return 0
+    for i, t in enumerate(turns, 1):
+        usage = (t.get("metadata") or {}).get(USAGE_EXT) or {}
+        user = _user_text(t)
+        head = user.splitlines()[0][:58] if user else ""
+        print(f"  {i:>3}. {_fmt_ts((t.get('status') or {}).get('timestamp'))}"
+              f"  {(usage.get('totalTokens') or 0):>7} tok  {head}")
+    print(f"\nlast {min(RECENT_TURNS, len(turns))} exchange(s):")
+    for t in turns[-RECENT_TURNS:]:
+        ts = _fmt_ts((t.get("status") or {}).get("timestamp"))
+        print(f"\n{ts}  athlete: {_user_text(t)}")
+        reply = reply_text(t)
+        if reply:
+            print(f"{ts}  coach:   {reply}")
     return 0
 
 

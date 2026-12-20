@@ -89,6 +89,69 @@ def test_send_speaks_a2a_1_0_wire_names(monkeypatch):
     assert result["id"] == "t1"  # unwrapped from the {"task": ...} envelope
 
 
+class _PageResp:
+    status_code = 200
+
+    def __init__(self, result):
+        self._result = result
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return {"jsonrpc": "2.0", "id": 1, "result": self._result}
+
+
+def test_list_turns_pages_with_artifacts(monkeypatch):
+    calls = []
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        calls.append(json["params"])
+        return _PageResp({"tasks": [{"id": "t1"}], "nextPageToken": "p2"} if len(calls) == 1
+                         else {"tasks": [{"id": "t2"}], "nextPageToken": ""})
+
+    monkeypatch.setattr(a2a.httpx, "post", fake_post)
+    turns = a2a.list_turns("http://x/agents/kagent/coach", "01a294f6-ca78-772a-816b-4b25849e0c06")
+    assert [t["id"] for t in turns] == ["t1", "t2"]
+    assert calls[0]["includeArtifacts"] is True and "pageToken" not in calls[0]
+    assert calls[1]["pageToken"] == "p2"
+
+
+def test_memory_prints_transcript(monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from coach import cli
+
+    def turn(i, user, reply):
+        return {"id": f"t{i}",
+                "status": {"state": "TASK_STATE_COMPLETED", "timestamp": f"2026-12-2{i}T19:47:37Z"},
+                "metadata": {"https://kagent.dev/extensions/usage/v1": {"totalTokens": 1000 * i}},
+                "history": [{"role": "ROLE_USER", "parts": [{"text": user}]}],
+                "artifacts": [{"parts": [{"text": reply}]}]}
+
+    turns = [turn(1, "first turn", "first reply"), turn(2, "second turn", "second reply"),
+             turn(3, "third turn", "third reply"), turn(4, "last turn", "last reply")]
+    monkeypatch.setattr(cli, "list_turns", lambda url, session: turns)
+    s = SimpleNamespace(a2a_url="http://x", session="01a294f6-ca78-772a-816b-4b25849e0c06")
+    assert cli.memory(s) == 0
+    out = capsys.readouterr().out
+    assert "4 turn(s)" in out
+    assert "last turn" in out and "last reply" in out      # the recent exchanges, verbatim
+    assert "first reply" not in out                          # older turns summarized to one line
+    assert "second turn" in out                              # turns 2-4 are the printed window
+
+
+def test_memory_empty_session(monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from coach import cli
+
+    monkeypatch.setattr(cli, "list_turns", lambda url, session: [])
+    s = SimpleNamespace(a2a_url="http://x", session="01a294f6-ca78-772a-816b-4b25849e0c06")
+    assert cli.memory(s) == 0
+    assert "0 turn(s)" in capsys.readouterr().out
+
+
 class _S:
     slack_user_id = "U1"
     slack_channel_id = "C1"

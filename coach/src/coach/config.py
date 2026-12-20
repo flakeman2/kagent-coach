@@ -13,7 +13,6 @@ _REPO = Path(__file__).resolve().parents[3]
 @dataclass(frozen=True)
 class Settings:
     database_url: str  # the coach's own database (activities, notes, workspace)
-    kagent_database_url: str  # kagent's database, read-only use: `coach memory`
     a2a_url: str
     session: str  # the one kagent session (A2A contextId) every sender writes into
     tz: ZoneInfo
@@ -35,8 +34,7 @@ def load() -> Settings:
     db = e("DATABASE_URL", "postgres://kagent:kagent@localhost:15432/coach?sslmode=disable")
     return Settings(
         database_url=db,
-        kagent_database_url=e("KAGENT_DATABASE_URL", db.replace("/coach?", "/kagent?")),
-        a2a_url=e("COACH_A2A_URL", "http://kagent-controller.kagent:8083/api/a2a/kagent/coach/"),
+        a2a_url=e("COACH_A2A_URL", "http://kagent-controller.kagent:8083/agents/kagent/coach"),
         session=e("COACH_SESSION", "athlete"),
         tz=ZoneInfo(e("ATHLETE_TZ", "America/New_York")),
         prompts_dir=Path(e("PROMPTS_DIR", str(_REPO / "prompts"))),

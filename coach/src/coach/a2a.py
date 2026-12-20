@@ -41,22 +41,48 @@ class CoachError(RuntimeError):
     pass
 
 
-def _send(url: str, session: str, parts: list[dict], task_id: str | None = None) -> dict:
-    msg = {"role": ROLE_USER, "messageId": str(uuid.uuid4()), "contextId": session, "parts": parts}
-    if task_id:
-        msg["taskId"] = task_id
-    body = {"jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": {"message": msg}}
+def _rpc(url: str, method: str, params: dict) -> dict:
+    body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
     r = httpx.post(url, json=body, headers=A2A_HEADERS, timeout=TURN_TIMEOUT_S)
     r.raise_for_status()
     d = r.json()
     if d.get("error"):
         raise CoachError(f"a2a error: {d['error'].get('message')}")
-    # The result arrives in a single-key envelope: {"task": {...}} or {"message": {...}}.
-    result = d.get("result") or {}
+    return d.get("result") or {}
+
+
+def _send(url: str, session: str, parts: list[dict], task_id: str | None = None) -> dict:
+    msg = {"role": ROLE_USER, "messageId": str(uuid.uuid4()), "contextId": session, "parts": parts}
+    if task_id:
+        msg["taskId"] = task_id
+    # SendMessage's result is a oneof that marshals in a single-key envelope:
+    # {"task": {...}} or {"message": {...}}. Unwrap it so callers see the Task.
+    result = _rpc(url, "SendMessage", {"message": msg})
     for key in ("task", "message"):
         if isinstance(result.get(key), dict):
             return result[key]
     return result
+
+
+def list_turns(url: str, session: str) -> list[dict]:
+    """Every turn of the session, oldest first, coach replies (artifacts) included.
+
+    This is the A2A projection the controller persists and serves over its
+    gateway - the two-way transcript. It is not the ADK-level session (tool
+    calls, compaction summaries), which lives in a SQLite DB inside the actor's
+    sandbox and is not reachable from outside.
+    """
+    tasks: list[dict] = []
+    token = ""
+    while True:
+        params = {"contextId": session, "pageSize": 50, "includeArtifacts": True}
+        if token:
+            params["pageToken"] = token
+        result = _rpc(url, "ListTasks", params)
+        tasks += result.get("tasks") or []
+        token = result.get("nextPageToken") or ""
+        if not token:
+            return tasks
 
 
 def reply_text(result: dict) -> str:
