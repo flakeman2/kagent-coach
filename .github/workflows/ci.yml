@@ -71,13 +71,18 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # sha-<7> matches the tag convention the cluster repo pins
-      # (flakeman2/jekyll:sha-1822407, blog-cms-api:sha-883299d).
+      # (flakeman2/jekyll:sha-1822407, blog-cms-api:sha-883299d). github.sha
+      # is the full 40-char sha - truncating it once, in one place, beats
+      # scattering ${GITHUB_SHA:0:7} through the build step.
+      - name: Compute the short tag
+        run: echo "SHORT_SHA=${GITHUB_SHA:0:7}" >> "$GITHUB_ENV"
+
       - name: Build and push
         uses: docker/build-push-action@v7.4.0
         with:
           context: coach
           platforms: linux/arm64
           push: true
-          tags: ghcr.io/flakeman2/kagent-coach:sha-${{ github.sha }}
+          tags: ghcr.io/flakeman2/kagent-coach:sha-${{ env.SHORT_SHA }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
