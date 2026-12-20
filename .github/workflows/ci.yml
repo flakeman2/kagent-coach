@@ -1,0 +1,83 @@
+name: CI
+
+# The repository seam (see raspberry-pi-dramble docs/kagent.md): this fork owns
+# the source, the tests and the arm64 image build. The cluster repo owns the
+# manifests and pins this image by sha; a merge here produces
+# ghcr.io/flakeman2/kagent-coach:sha-<7>, and the bump PR over there is the
+# other half of the flow.
+#
+# Two jobs:
+#   test   uv sync + ruff + pytest, on every PR and push
+#   image  build linux/arm64 and push to ghcr.io, only on main after test
+#
+# The image is arm64-only, like the Ephesus jekyll image: every schedulable
+# workload node in the cluster is a Pi, and the tainted x86_64 server never
+# runs workloads. Building one arch keeps the pipeline fast.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+
+      - name: Lint
+        working-directory: coach
+        run: |
+          set -euo pipefail
+          uv run ruff check .
+
+      - name: Test
+        working-directory: coach
+        run: |
+          set -euo pipefail
+          uv run pytest -q
+
+  image:
+    name: Image (arm64)
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up buildx
+        uses: docker/setup-buildx-action@v4.4.1
+
+      # GITHUB_TOKEN to ghcr.io, scoped by the packages:write above.
+      - name: Login to ghcr.io
+        uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # sha-<7> matches the tag convention the cluster repo pins
+      # (flakeman2/jekyll:sha-1822407, blog-cms-api:sha-883299d).
+      - name: Build and push
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: coach
+          platforms: linux/arm64
+          push: true
+          tags: ghcr.io/flakeman2/kagent-coach:sha-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
