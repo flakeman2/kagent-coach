@@ -127,3 +127,43 @@ The bot answers only that user, in that channel or in a DM. Each message goes in
 ```bash
 just test        # pytest + ruff for coach/
 ```
+
+## Port to kagent 1.0 (in progress, `port/kagent-1.0` branch)
+
+Upstream moved from 0.10.x (`kagent.dev/v1alpha2`, Pulumi) to 1.0
+(`api.kagent.dev/v1alpha3`, plain YAML — this cluster's manifests live in
+rasberry-pi-dramble). The coach app itself needed source changes:
+
+Done on this branch:
+
+- **`A2A-Version: 1.0` header** on every `message/send` — kagent 1.0 speaks
+  A2A protocol 1.0 and rejects unversioned requests; the 0.10 client never
+  sent it.
+- **Session UUID validation** — 1.0 resolves `contextId` to an existing
+  Session and validates it as a UUID. The 0.10-era alias (`athlete`) is now a
+  server-side error, so `ask_coach` fails fast with instructions instead of a
+  cryptic JSON-RPC error. The session is created once (UI or controller API)
+  and its UUID lands in `COACH_SESSION` for both the Deployment and the
+  CronJob.
+
+Pending, by design (needs a live 1.0 controller — see the cluster's
+`docs/kagent.md` wave plan):
+
+- **`coach memory`** — the 0.10 reader walked `event.data` as JSON
+  (`actions.compaction.compacted_content.parts[].text`). In 1.0.1 the events
+  live in `session_task_event` keyed by `history_id` (join:
+  `session_record.id -> history_id`), and `data` is **protobuf-marshaled
+  `a2a.Task`** — `go/core/internal/database/task_events.go`:
+  `row.Data, err = proto.Marshal(task)`. No JSON walk can read that, and the
+  coach deliberately carries no protobuf stack. The two candidate designs,
+  to be decided against the live controller:
+  1. a pure-HTTP reader via the controller's session/task API (preferred —
+     the app already speaks A2A over HTTP; zero new dependencies), or
+  2. decoding `data` in Python with the A2A proto classes (a new dependency).
+- **End-to-end A2A shapes** — the response envelope of `message/send` kept
+  its task/artifacts/status shape, but no request has been made against a
+  live 1.0 controller yet.
+
+The Pulumi program in `infra/` and the `justfile` (a k3d demo harness) are
+not on this path: the cluster repo's manifests replace the former, plain
+commands replace the latter.

@@ -24,6 +24,10 @@ ASK_USER_ANSWER = ("Nobody is here to answer this right now. Make the sensible c
 
 TURN_TIMEOUT_S = 300
 
+# kagent 1.0 speaks A2A protocol 1.0 and rejects unversioned requests;
+# the 0.10 client never sent this header.
+A2A_HEADERS = {"A2A-Version": "1.0"}
+
 
 class CoachError(RuntimeError):
     pass
@@ -34,7 +38,7 @@ def _send(url: str, session: str, parts: list[dict], task_id: str | None = None)
     if task_id:
         msg["taskId"] = task_id
     body = {"jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {"message": msg}}
-    r = httpx.post(url, json=body, timeout=TURN_TIMEOUT_S)
+    r = httpx.post(url, json=body, headers=A2A_HEADERS, timeout=TURN_TIMEOUT_S)
     r.raise_for_status()
     d = r.json()
     if d.get("error"):
@@ -53,6 +57,18 @@ def reply_text(result: dict) -> str:
 
 def ask_coach(store: Store, url: str, session: str, text: str) -> str:
     """One turn: send `text` into the session, return the coach's final words."""
+    # kagent 1.0 resolves contextId to an existing Session and validates it as
+    # a UUID; the 0.10-era alias ("athlete") is now a hard server-side error.
+    # The session is created once (UI or controller API) and its UUID is set in
+    # COACH_SESSION for both the Deployment and the CronJob.
+    try:
+        uuid.UUID(session)
+    except (ValueError, AttributeError):
+        raise CoachError(
+            f"COACH_SESSION={session!r} is not a session UUID. kagent 1.0 requires an "
+            "existing Session's UUID (create the session once, then set COACH_SESSION "
+            "in both pod specs)."
+        ) from None
     with store.turn_lock():
         result = _send(url, session, [{"kind": "text", "text": text}])
         state = (result.get("status") or {}).get("state")
