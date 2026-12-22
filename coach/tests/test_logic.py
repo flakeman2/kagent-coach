@@ -69,7 +69,7 @@ def test_week_block_is_drawn_by_code():
     assert block.splitlines()[0] == "Week of Nov 02"
     assert "✓ Tue  Run 30 min" in block
     assert "○ Sat  run 75 min (long)" in block
-    assert block.splitlines()[-1] == "Running: 30 min done, 105 min with the plan"
+    assert block.splitlines()[-1] == "Exercise: 30 min done, 105 min with the plan"
 
 
 def test_check_log_refuses_duplicates_and_nonsense():
@@ -107,3 +107,26 @@ def test_scrub_removes_clock_times_and_pasted_blocks():
     assert "06:30" not in out and "!" not in out and "streak" not in out.lower()
     assert "Week of" not in out and "✓" not in out
     assert out.startswith("Today")
+
+
+def test_training_state_knows_strength_gaps():
+    acts = [run(4, 30, type_="Ride"), run(6, 25, type_="Strength")]
+    s = logic.training_state(acts, NOW)
+    assert s["days_since_any_session"] == 4
+    assert s["days_since_strength"] == 6
+    assert s["this_week_so_far"]["strength_min"] == 0  # the strength was last week
+
+
+def test_week_totals_split_by_type():
+    wk = [run(1, 30, type_="Strength"), run(2, 45, type_="Ride"), run(3, 10, type_="Mobility")]
+    t = logic._week_totals(wk, TODAY - timedelta(days=3))
+    assert t["total_min"] == 85 and t["strength_min"] == 30 and t["cardio_min"] == 45
+    assert t["strength_sessions"] == 1 and t["mobility_sessions"] == 1
+
+
+def test_week_block_counts_all_kinds_not_just_runs():
+    acts = [run(0, 25, type_="Strength")]
+    planned = [Planned("Wed", "cross", 30, "bike"), Planned("Fri", "strength", 30, "legs")]
+    block = logic.week_block(acts, planned, TODAY)
+    # today's strength is done, so today's cross plan still counts toward the total
+    assert block.splitlines()[-1] == "Exercise: 25 min done, 85 min with the plan"

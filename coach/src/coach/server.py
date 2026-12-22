@@ -19,12 +19,12 @@ from pydantic import BaseModel, Field, ValidationError
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse
 
-from . import logic
+from . import logic, nutrition
 from .config import Settings
 from .poster import Poster
-from .schema import ActivityEvent
+from .schema import ActivityEvent, MealEvent
 from .store import Store, since_days
-from .turns import activity_turn
+from .turns import activity_turn, meal_turn
 
 log = logging.getLogger(__name__)
 
@@ -54,9 +54,11 @@ def create_server(s: Settings, store: Store, poster: Poster) -> FastMCP:
 
     @mcp.tool()
     def get_training_state() -> dict:
-        """Days since the last run, this week and last week's volume, the load trend, the caps
-        plan_week enforces, this week's stored plan and recent notes. Call it before saying
-        anything about the athlete's training. The numbers are computed, never guess them."""
+        """Days since the last session (and the last strength session - the knee work), this
+        week and last week's volume split by type (strength days, cardio minutes, mobility),
+        the load trend, the caps plan_week enforces, this week's stored plan and recent notes.
+        Call it before saying anything about the athlete's training. The numbers are computed,
+        never guess them."""
         now = store.now()
         acts = recent(42)
         state = logic.training_state(acts, now)
@@ -84,10 +86,10 @@ def create_server(s: Settings, store: Store, poster: Poster) -> FastMCP:
     @mcp.tool()
     def log_activity(type: str, duration_min: float, distance_km: float | None = None,
                      date: str | None = None, notes: str | None = None) -> str:
-        """Log a session the athlete did that won't arrive by webhook (strength at home, a walk,
-        a class). type: Run, TrailRun, Walk, Hike, Ride, Strength, Yoga, Swim, Other. date:
-        YYYY-MM-DD, default today. notes: the athlete's own words. Refuses duplicates and
-        impossible values."""
+        """Log a session the athlete did that won't arrive by webhook (strength at home, a ride,
+        a walk, a class). type: Run, TrailRun, Walk, Hike, Ride, Strength, Yoga, Swim,
+        Elliptical, Mobility, Other. date: YYYY-MM-DD, default today. notes: the athlete's own
+        words. Refuses duplicates and impossible values."""
         today = store.now().date()
         try:
             day = datetime.strptime(date, "%Y-%m-%d").date() if date else today
@@ -131,6 +133,110 @@ def create_server(s: Settings, store: Store, poster: Poster) -> FastMCP:
         block = logic.week_block(acts, kept, today)
         changed = "\n".join(f"- {c}" for c in changes) if changes else "- nothing, plan stored as given"
         return f"Stored. Changes made by the caps:\n{changed}\n\nThe block code will post:\n{block}"
+
+    # --- nutrition ---------------------------------------------------------------------------
+
+    @mcp.tool()
+    def get_nutrition_state(days: int = 7) -> dict:
+        """Today's calories and protein so far, the day-by-day pattern of the last `days` days
+        (max 14), the targets, and BMR computed from the athlete's stats. Totals are computed
+        from the stored meal estimates, never guessed; meals without numbers yet are listed
+        as pending. Call it before saying anything about the athlete's eating."""
+        days = max(1, min(days, 14))
+        now = store.now()
+        meals = [m for m in store.meals(since_days(store, days + 1)) if m["start_at"] <= now]
+        state = nutrition.nutrition_state(meals, store.get_stats(), now)
+        state["meals"] = [
+            f"- [{m['id']}] {m['start_at']:%a %b %d %H:%M} {m['meal'] or 'meal'}: {m['description']}"
+            + (f" (~{m['kcal']} kcal, {m['protein_g']} g protein)" if m["kcal"] is not None else " (estimate pending)")
+            for m in meals[-12:]]
+        return state
+
+    @mcp.tool()
+    def log_meal(meal: str, description: str, kcal: int, protein_g: int,
+                 date: str | None = None) -> str:
+        """Log a meal the athlete reported in conversation, with YOUR estimates of its energy
+        and protein: honest round numbers from the description (say them in your reply too —
+        "about 650 kcal" — never exact-pretending). meal: breakfast, lunch, dinner or snack.
+        date: YYYY-MM-DD, default today. Refuses duplicates and impossible values."""
+        meal = (meal or "").lower().strip()
+        if meal not in ("breakfast", "lunch", "dinner", "snack"):
+            raise ToolError("meal must be breakfast, lunch, dinner or snack")
+        description = description.strip()
+        if not description:
+            raise ToolError("empty description")
+        if len(description) > 500:
+            raise ToolError("description over 500 characters; keep it to what was eaten")
+        if not 20 <= kcal <= nutrition.MAX_MEAL_KCAL:
+            raise ToolError(f"kcal must be between 20 and {nutrition.MAX_MEAL_KCAL}")
+        if not 0 <= protein_g <= nutrition.MAX_MEAL_PROTEIN_G:
+            raise ToolError(f"protein_g must be between 0 and {nutrition.MAX_MEAL_PROTEIN_G}")
+        today = store.now().date()
+        try:
+            day = datetime.strptime(date, "%Y-%m-%d").date() if date else today
+        except ValueError:
+            raise ToolError("date must be YYYY-MM-DD") from None
+        if day > today:
+            raise ToolError("date is in the future; log things that happened")
+        for m in store.meals(since_days(store, 2)):
+            if m["start_at"].date() == day and m["description"][:60] == description[:60]:
+                raise ToolError(f"already on file: meal {m['id']}, {m['meal'] or 'meal'} on "
+                                f"{day:%a %b %d}. Not logged twice; use save_note to add to it.")
+        start = store.now() if day == today else datetime(day.year, day.month, day.day, 12, tzinfo=store.tz)
+        mid, _ = store.add_meal(meal=meal, description=description, start=start,
+                                kcal=kcal, protein_g=protein_g, source="coach")
+        return f"logged meal {mid}: {meal}, ~{kcal} kcal, {protein_g} g protein"
+
+    @mcp.tool()
+    def set_meal_estimate(meal_id: int, kcal: int, protein_g: int) -> str:
+        """Attach YOUR estimates to a meal that arrived by webhook (it is stored with the
+        numbers pending, and the day's totals don't count it until you do). kcal 20..4000,
+        protein 0..250 g. Call it during the meal review, then say the numbers in your reply."""
+        if not 20 <= kcal <= nutrition.MAX_MEAL_KCAL:
+            raise ToolError(f"kcal must be between 20 and {nutrition.MAX_MEAL_KCAL}")
+        if not 0 <= protein_g <= nutrition.MAX_MEAL_PROTEIN_G:
+            raise ToolError(f"protein_g must be between 0 and {nutrition.MAX_MEAL_PROTEIN_G}")
+        if not store.set_meal_estimate(meal_id, kcal, protein_g):
+            raise ToolError(f"meal {meal_id} not found")
+        return f"meal {meal_id} estimated: ~{kcal} kcal, {protein_g} g protein"
+
+    @mcp.tool()
+    def get_stats() -> dict:
+        """The athlete's body stats and targets (one row): sex, height, weight, age, activity
+        level, calorie and protein targets, with BMR computed from them. Read before any
+        nutrition advice; update with set_stats when the athlete tells you something new
+        (a weigh-in, a target change). If it is empty, ask them and set it."""
+        stats = store.get_stats()
+        if not stats or not any(v is not None for v in stats.values()):
+            return {"stats": None, "note": "no stats on file yet - ask the athlete and set_stats"}
+        return {**stats, "bmr_kcal": nutrition.bmr_mifflin(stats.get("sex"), stats.get("weight_kg"),
+                                                            stats.get("height_cm"), stats.get("age"))}
+
+    @mcp.tool()
+    def set_stats(sex: str | None = None, height_cm: float | None = None, weight_kg: float | None = None,
+                  age: int | None = None, activity_level: str | None = None,
+                  calorie_target_kcal: int | None = None, protein_target_g: int | None = None) -> dict:
+        """Update the athlete's stats; omit anything unchanged. sex: male or female. Units are
+        what they say: height_cm, weight_kg (convert for them - 230 lb is 104.3 kg, 6 ft is
+        183 cm - and say the conversion in your reply). Targets are agreed in conversation,
+        never imposed: propose, let the athlete decide, then store."""
+        if sex is not None and sex not in ("male", "female"):
+            raise ToolError("sex must be male or female")
+        if height_cm is not None and not 100 <= height_cm <= 250:
+            raise ToolError("height_cm must be between 100 and 250")
+        if weight_kg is not None and not 30 <= weight_kg <= 300:
+            raise ToolError("weight_kg must be between 30 and 300")
+        if age is not None and not 14 <= age <= 100:
+            raise ToolError("age must be between 14 and 100")
+        if activity_level is not None and len(activity_level) > 40:
+            raise ToolError("activity_level: a short word or two, e.g. 'light'")
+        if calorie_target_kcal is not None and not 1200 <= calorie_target_kcal <= 5000:
+            raise ToolError("calorie_target_kcal must be between 1200 and 5000 - never below a safe floor")
+        if protein_target_g is not None and not 30 <= protein_target_g <= 300:
+            raise ToolError("protein_target_g must be between 30 and 300")
+        return store.set_stats(sex=sex, height_cm=height_cm, weight_kg=weight_kg, age=age,
+                               activity_level=activity_level, calorie_target_kcal=calorie_target_kcal,
+                               protein_target_g=protein_target_g)
 
     # --- workspace: Claude Code's tool names and wording, scoped to /coach/*.md -----------------
 
@@ -196,14 +302,55 @@ def create_server(s: Settings, store: Store, poster: Poster) -> FastMCP:
 
     @mcp.custom_route("/event", methods=["POST"])
     async def event(request: Request) -> JSONResponse:
-        """The activity webhook. ?wait=1 holds the response until the coach has replied (demo use)."""
+        """The report webhook: an activity or a meal. ?wait=1 holds the response until the
+        coach has replied (demo use). Meals carry {"kind": "meal", ...}; anything else (or no
+        kind) is an activity, so existing watch integrations keep working unchanged."""
         try:
-            ev = ActivityEvent.model_validate(await request.json())
+            body = await request.json()
+        except ValueError:
+            return JSONResponse({"error": "body must be JSON"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "body must be a JSON object"}, status_code=400)
+        kind = body.pop("kind", "activity")
+        if kind == "meal":
+            try:
+                ev = MealEvent.model_validate(body)
+            except ValidationError as e:
+                return JSONResponse({"error": "invalid meal", "details": json.loads(e.json(include_url=False))},
+                                    status_code=422)
+            start = ev.start_or_default()
+            if start > datetime.now(start.tzinfo) + timedelta(minutes=10):
+                return JSONResponse({"error": "start is in the future"}, status_code=422)
+            mid, created = await asyncio.to_thread(
+                store.add_meal, meal=ev.meal, description=ev.description, start=start,
+                kcal=ev.kcal, protein_g=ev.protein_g, source=ev.source, external_id=ev.id)
+            if not created:
+                return JSONResponse({"status": "duplicate", "meal_id": mid})
+            turn = asyncio.to_thread(meal_turn, s, store, poster, mid)
+            if request.query_params.get("wait"):
+                try:
+                    return JSONResponse({"status": "reviewed", "meal_id": mid, "reply": await turn})
+                except Exception as e:
+                    log.exception("coach turn failed")
+                    return JSONResponse({"status": "stored", "meal_id": mid, "error": str(e)}, status_code=502)
+
+            async def meal_background() -> None:
+                try:
+                    await turn
+                except Exception:
+                    log.exception("coach turn for meal %s failed", mid)
+
+            t = asyncio.create_task(meal_background())
+            tasks.add(t)
+            t.add_done_callback(tasks.discard)
+            return JSONResponse({"status": "accepted", "meal_id": mid}, status_code=202)
+        if kind != "activity":
+            return JSONResponse({"error": "kind must be activity or meal"}, status_code=422)
+        try:
+            ev = ActivityEvent.model_validate(body)
         except ValidationError as e:
             return JSONResponse({"error": "invalid activity", "details": json.loads(e.json(include_url=False))},
                                 status_code=422)
-        except ValueError:
-            return JSONResponse({"error": "body must be JSON"}, status_code=400)
         start = ev.start_or_default()
         if start > datetime.now(start.tzinfo) + timedelta(minutes=10):
             return JSONResponse({"error": "start is in the future"}, status_code=422)

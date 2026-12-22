@@ -17,7 +17,7 @@ DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 MAX_SESSION_MIN = 600  # log_activity: nothing longer than 10 h
 MAX_DISTANCE_KM = 200
 MAX_BACKDATE_DAYS = 60
-MAX_NON_RUN_PLAN_MIN = 60  # plan_week: a planned class/strength/cross session
+MAX_NON_RUN_PLAN_MIN = 90  # plan_week: a planned strength / mobility / cross session
 MAX_SESSIONS_PER_DAY = 2
 MIN_PLANNED_RUN_MIN = 10  # a run trimmed below this is dropped instead
 LONG_RUN_STEP_MIN = 15  # the longest planned run may exceed the longest recent run by this much
@@ -59,6 +59,10 @@ def _week_totals(acts: list[Activity], start: date) -> dict:
         "run_km": round(sum(a.distance_km or 0 for a in runs), 1),
         "longest_run_min": round(max((a.duration_min for a in runs), default=0)),
         "strength_sessions": sum(1 for a in wk if a.type in ("Strength", "Yoga")),
+        "strength_min": round(sum(a.duration_min for a in wk if a.type in ("Strength", "Yoga"))),
+        "cardio_min": round(sum(a.duration_min for a in wk
+                                if a.type in ("Ride", "Swim", "Elliptical", "Walk", "Hike"))),
+        "mobility_sessions": sum(1 for a in wk if a.type == "Mobility"),
     }
 
 
@@ -84,6 +88,9 @@ def training_state(acts: list[Activity], now: datetime) -> dict:
     runs = sorted((a for a in acts if a.is_run and a.start <= now), key=lambda a: a.start)
     last_run = runs[-1] if runs else None
     last_any = max((a for a in acts if a.start <= now), key=lambda a: a.start, default=None)
+    strength = sorted((a for a in acts if a.type in ("Strength", "Yoga") and a.start <= now),
+                      key=lambda a: a.start)
+    last_strength = strength[-1] if strength else None
 
     acute = sum(a.duration_min for a in acts if today - timedelta(days=7) < a.start.date() <= today)
     chronic_week = sum(a.duration_min for a in acts
@@ -109,6 +116,8 @@ def training_state(acts: list[Activity], now: datetime) -> dict:
         "days_since_last_run": (today - last_run.start.date()).days if last_run else None,
         "last_run": describe(last_run),
         "days_since_any_session": (today - last_any.start.date()).days if last_any else None,
+        "days_since_strength": (today - last_strength.start.date()).days if last_strength else None,
+        "last_session": describe(last_any),
         "this_week_so_far": {"from": f"{this_monday:%a %b %d}", **_week_totals(acts, this_monday)},
         "last_week": _week_totals(acts, this_monday - timedelta(days=7)),
         "load": {"last_7d_min": round(acute), "avg_week_last_28d_min": round(chronic_week),
@@ -218,18 +227,35 @@ def week_block(acts: list[Activity], planned: list[Planned], today: date) -> str
         label = f" ({p.label})" if p.label else ""
         rows.append((i, 1, f"○ {p.day}  {p.kind} {p.minutes} min{label}"))
     rows.sort()
-    done_run = _week_totals(acts, monday)["run_min"]
-    plan_run = sum(p.minutes for p in planned if p.kind == "run" and DAYS.index(p.day) >= today.weekday()
-                   and not (DAYS.index(p.day) == today.weekday()
-                            and any(a.start.date() == today and a.is_run for a in acts)))
+
+    def _done_today(kind: str) -> bool:
+        """A planned kind counts as done if a matching session happened today."""
+        for a in acts:
+            if a.start.date() != today:
+                continue
+            if kind == "run" and a.is_run:
+                return True
+            if kind == "strength" and a.type in ("Strength", "Yoga"):
+                return True
+            if kind == "mobility" and a.type in ("Mobility", "Yoga"):
+                return True
+            if kind == "cross" and not a.is_run and a.type not in ("Strength", "Mobility"):
+                return True
+        return False
+
+    done_total = _week_totals(acts, monday)["total_min"]
+    plan_total = sum(p.minutes for p in planned
+                     if DAYS.index(p.day) >= today.weekday() and not
+                     (DAYS.index(p.day) == today.weekday() and _done_today(p.kind)))
     lines = [f"Week of {monday:%b %d}"] + [r[2] for r in rows]
-    lines.append(f"Running: {done_run} min done, {done_run + plan_run} min with the plan")
+    lines.append(f"Exercise: {done_total} min done, {done_total + plan_total} min with the plan")
     return "\n".join(lines)
 
 
 # --- log_activity guarantees ---------------------------------------------------------------------
 
-LOGGABLE_TYPES = {"Run", "TrailRun", "Walk", "Hike", "Ride", "Strength", "Yoga", "Swim", "Other"}
+LOGGABLE_TYPES = {"Run", "TrailRun", "VirtualRun", "Walk", "Hike", "Ride", "Strength", "Yoga", "Swim",
+                  "Elliptical", "Mobility", "Other"}
 
 
 def check_log(type_: str, duration_min: float, distance_km: float | None, day: date, today: date,
@@ -297,7 +323,7 @@ def apply_edit(body: str, old: str, new: str, replace_all: bool = False) -> tupl
 _CLOCK_RE = re.compile(r"\b(?:at |by )?\d{1,2}:\d{2}(?:\s?[ap]\.?m\.?)?\b", re.IGNORECASE)
 _BANNED_RE = re.compile(r"(?i)\b(streak[- ]?\w*|you missed|back on track)\b")
 _BLOCK_LINE_RE = re.compile(r"^\s*(Week of [A-Z][a-z]{2} \d{2}|[✓○] (Mon|Tue|Wed|Thu|Fri|Sat|Sun)\b.*|"
-                            r"Running: \d+ min done.*)\s*$")
+                            r"(Running|Exercise): \d+ min done.*)\s*$")
 _SPACES_RE = re.compile(r"[ \t]{2,}")
 _SPACE_PUNCT_RE = re.compile(r" ([,.?;:])")
 

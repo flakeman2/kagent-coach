@@ -55,6 +55,29 @@ CREATE TABLE IF NOT EXISTS week_plan (
     sessions   jsonb NOT NULL,
     updated_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS meals (
+    id          serial PRIMARY KEY,
+    external_id text UNIQUE,
+    meal        text,
+    description text NOT NULL,
+    kcal        int,
+    protein_g   int,
+    start_at    timestamptz NOT NULL,
+    source      text NOT NULL DEFAULT 'webhook',
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS meals_start ON meals (start_at);
+CREATE TABLE IF NOT EXISTS stats (
+    id                 int PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    sex                text,
+    height_cm          real,
+    weight_kg          real,
+    age                int,
+    activity_level     text,
+    calorie_target_kcal int,
+    protein_target_g   int,
+    updated_at         timestamptz NOT NULL DEFAULT now()
+);
 """
 
 # One coach turn at a time: the webhook, the CronJob and the Slack bot are separate processes
@@ -142,7 +165,65 @@ class Store:
 
     def reset_activities(self) -> None:
         with self.conn() as c:
-            c.execute("TRUNCATE notes, activities, week_plan RESTART IDENTITY")
+            c.execute("TRUNCATE notes, activities, week_plan, meals RESTART IDENTITY")
+            # stats is deliberately NOT truncated: it is who the athlete is, not demo data.
+
+    # --- meals -------------------------------------------------------------------------------
+
+    def add_meal(self, *, meal: str | None, description: str, start: datetime, kcal: int | None = None,
+                 protein_g: int | None = None, source: str = "webhook",
+                 external_id: str | None = None) -> tuple[int, bool]:
+        """Insert; returns (id, created). A known external_id returns the existing row."""
+        with self.conn() as c:
+            if external_id:
+                row = c.execute("SELECT id FROM meals WHERE external_id = %s", (external_id,)).fetchone()
+                if row:
+                    return row["id"], False
+            row = c.execute(
+                """INSERT INTO meals (external_id, meal, description, kcal, protein_g, start_at, source)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                (external_id, meal, description, kcal, protein_g, start, source)).fetchone()
+            return row["id"], True
+
+    def meals(self, since: datetime) -> list[dict]:
+        with self.conn() as c:
+            return c.execute("SELECT id, meal, description, kcal, protein_g, start_at, source "
+                             "FROM meals WHERE start_at >= %s ORDER BY start_at", (since,)).fetchall()
+
+    def set_meal_estimate(self, meal_id: int, kcal: int, protein_g: int) -> bool:
+        """Attach the coach's estimate to a webhook meal. True if the row exists."""
+        with self.conn() as c:
+            return c.execute("UPDATE meals SET kcal = %s, protein_g = %s WHERE id = %s",
+                             (kcal, protein_g, meal_id)).rowcount == 1
+
+    def meal(self, meal_id: int) -> dict | None:
+        with self.conn() as c:
+            return c.execute("SELECT id, meal, description, kcal, protein_g, start_at, source "
+                             "FROM meals WHERE id = %s", (meal_id,)).fetchone()
+
+    # --- the athlete's stats (one row) ---------------------------------------------------------
+
+    STATS_FIELDS = ("sex", "height_cm", "weight_kg", "age", "activity_level",
+                    "calorie_target_kcal", "protein_target_g")
+
+    def get_stats(self) -> dict | None:
+        with self.conn() as c:
+            row = c.execute("SELECT * FROM stats WHERE id = 1").fetchone()
+        if row:
+            row.pop("id", None)
+            row.pop("updated_at", None)
+        return row
+
+    def set_stats(self, **fields) -> dict:
+        """Partial update of the single stats row; created on first write. None values keep the old."""
+        allowed = {k: v for k, v in fields.items() if k in self.STATS_FIELDS and v is not None}
+        with self.conn() as c:
+            c.execute("INSERT INTO stats (id) VALUES (1) ON CONFLICT (id) DO NOTHING")
+            if allowed:
+                sets = ", ".join(f"{k} = %s" for k in allowed)
+                c.execute(f"UPDATE stats SET {sets}, updated_at = now() WHERE id = 1",
+                          tuple(allowed.values()))
+        return self.get_stats() or {}
 
     # --- week plan --------------------------------------------------------------------------
 
