@@ -55,6 +55,22 @@ def activity_turn(s: Settings, store: Store, poster: Poster, activity_id: int) -
     return message
 
 
+def meal_turn(s: Settings, store: Store, poster: Poster, meal_id: int) -> str:
+    """A reported meal becomes a short coach turn: estimate it, log the numbers, say them."""
+    m = store.meal(meal_id)
+    if m is None:
+        raise ValueError(f"meal {meal_id} not found")
+    text = render_event(s.prompts_dir, "meal", today=f"{store.now():%A %b %d}",
+                        meal=m["meal"] or "meal", description=m["description"],
+                        meal_id=str(meal_id))
+    reply = ask_coach(store, s.a2a_url, s.session, text)
+    message = logic.scrub_scheduled(reply)
+    if message != reply:
+        log.info("scrubbed the meal reply after generation")
+    poster.post(message, kind="meal")
+    return message
+
+
 def scheduled_turn(s: Settings, store: Store, poster: Poster, name: str) -> str:
     """A named event from prompts/events/ (e.g. `morning`), or free text sent as an [event]."""
     now = store.now()

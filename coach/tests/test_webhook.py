@@ -172,6 +172,8 @@ def test_slack_filter():
 class _Store:
     def __init__(self):
         self.rows = {}
+        self.meals = {}
+        self.stats = None
 
     def add_activity(self, **kw):
         ext = kw.get("external_id")
@@ -182,6 +184,16 @@ class _Store:
         self.rows[i] = kw
         return i, True
 
+    def add_meal(self, *, meal=None, description="", start=None, kcal=None, protein_g=None,
+                 source="webhook", external_id=None):
+        for i, m in self.meals.items():
+            if external_id and m.get("external_id") == external_id:
+                return i, False
+        i = len(self.meals) + 100
+        self.meals[i] = {"meal": meal, "description": description, "kcal": kcal,
+                         "protein_g": protein_g, "external_id": external_id}
+        return i, True
+
 
 @pytest.fixture
 def client(monkeypatch):
@@ -190,6 +202,7 @@ def client(monkeypatch):
     from coach import config, server
 
     monkeypatch.setattr(server, "activity_turn", lambda s, store, poster, aid: f"review of {aid}")
+    monkeypatch.setattr(server, "meal_turn", lambda s, store, poster, mid: f"review of meal {mid}")
     store = _Store()
     app = server.create_server(config.load(), store, poster=None).streamable_http_app()
     with TestClient(app) as c:
@@ -211,3 +224,19 @@ def test_event_endpoint(client):
     future = client.post("/event", json={"duration_min": 30, "start": "2099-01-01T07:00:00Z"})
     assert future.status_code == 422
     assert client.get("/healthz").text == "ok"
+
+
+def test_meal_endpoint(client):
+    body = json.loads((DEMO / "meal.json").read_text())
+    r = client.post("/event?wait=1", json=body)
+    assert r.status_code == 200
+    mid = r.json()["meal_id"]
+    assert r.json() == {"status": "reviewed", "meal_id": mid, "reply": f"review of meal {mid}"}
+    stored = client.store.meals[mid]
+    assert stored["meal"] == "breakfast" and stored["kcal"] is None  # estimate pending
+
+    assert client.post("/event", json=body).json()["status"] == "duplicate"
+    assert client.post("/event", json={"kind": "meal", "description": ""}).status_code == 422
+    assert client.post("/event", json={"kind": "dessert", "description": "x"}).status_code == 422
+    # no kind (or None): still an activity path - watch integrations keep working
+    assert client.post("/event", json={"duration_min": -5}).json()["error"] == "invalid activity"

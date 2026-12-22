@@ -2,14 +2,16 @@
 
 This is the stripped-down version of the coach from the KubeCon NA 2026 talk "I Built an AI Running Coach: A Personal kagent Agent in Production". v1 (Lambda) is https://github.com/adamgordonbell/ai-running-coach.
 
-The coach is a [kagent](https://kagent.dev) agent with one session that never ends. Activities arrive by webhook, a CronJob sends a morning check-in, and you can talk to it in Slack. All three write into the same session. kagent's session compaction acts as its long-term memory: every few turns, older events are summarised into a "coaching memory" document.
+The coach is a [kagent](https://kagent.dev) agent with one session that never ends. Activities and meals arrive by webhook, a CronJob sends a morning check-in, and you can talk to it in Telegram. All of them write into the same session. kagent's session compaction acts as its long-term memory: every few turns, older events are summarised into a "coaching memory" document.
+
+The coach is an **exercise and nutrition coach**: the athlete has patellofemoral pain syndrome (runner's knee), so the program is strength-first and low-impact, and food is reported, estimated and patterned rather than prescribed. The domain lives entirely in the prompts, the workspace templates and the tools — the platform beneath is domain-agnostic.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
   watch["Your watch / app / script"] -- "POST /event (JSON)" --> svc
-  cron["CronJob 06:30<br/>coach send-event morning"] -- A2A --> agent
+  cron["CronJob 06:00<br/>coach send-event morning"] -- A2A --> agent
   slack["Slack (Socket Mode)<br/>coach slack"] <-- "A2A, reply in thread" --> agent
   subgraph coachns["namespace coach"]
     svc["coach serve<br/>MCP tools + webhook"]
@@ -28,7 +30,7 @@ flowchart LR
 ```
 
 - `infra/` is a Pulumi Python program. It installs the kagent CRDs and chart (rendered by `helm.v4.Chart`, slimmed down for one small node), and creates a ModelConfig, a RemoteMCPServer, the `coach` Agent with compaction, the coach Deployment, the morning CronJob, and a Slack bot Deployment if Slack is configured. `infra/kagent.py` has typed wrappers for the kagent CRDs.
-- `coach/` is one small Python service and image with several modes: `serve` (MCP tools plus the webhook), `send-event` (used by the CronJob), `slack` (the bot), `chat`, `seed` and `memory`.
+- `coach/` is one small Python service and image with several modes: `serve` (MCP tools plus the webhook), `send-event` (used by the CronJob), `telegram` (the bot), `slack`, `chat`, `seed` and `memory`.
 - `prompts/` holds the system prompt, the compaction summarizer prompt and the event texts.
 - `workspace/` holds templates for the coach's own files, `plan.md` and `athlete.md`. The coach reads and edits them with `Read`/`Write`/`Edit`. They are stored in Postgres, and the previous version is kept on every write.
 
@@ -82,12 +84,28 @@ Stack config (`cd infra && pulumi config set <key> <value> --stack local`):
 | field | required | |
 |---|---|---|
 | `duration_min` | yes | > 0, at most 1440 |
-| `type` | no, `Run` | `Run`, `TrailRun`, `VirtualRun`, `Walk`, `Hike`, `Ride`, `Strength`, `Yoga`, `Swim`, `Other` |
+| `type` | no, `Run` | `Run`, `TrailRun`, `VirtualRun`, `Walk`, `Hike`, `Ride`, `Strength`, `Yoga`, `Swim`, `Elliptical`, `Mobility`, `Other` |
 | `start` | no, now minus duration | ISO 8601 with an offset; not in the future |
 | `id` | no | your source's id; a repeat POST with the same id returns `duplicate` and is not reviewed twice |
 | `distance_km`, `avg_hr`, `elevation_m`, `name`, `notes`, `source` | no | |
 
 Unknown fields are ignored. The response is `202 {"status": "accepted", "activity_id": N}`. The review happens in the background and is posted when the coach finishes. `?wait=1` holds the response until the review is done and returns it, which is what `just post-run` uses. The service is cluster-internal. To receive webhooks from outside, put an ingress or tunnel in front of `svc/coach` and add your own auth.
+
+## The meal webhook
+
+Same endpoint, `"kind": "meal"`. The description is free text — the coach estimates energy and protein from it during the review and stores the numbers:
+
+```json
+{
+  "kind": "meal",
+  "id": "myapp-987",
+  "meal": "breakfast",
+  "description": "two eggs fried in butter, two slices of toast with jam, black coffee",
+  "start": "2026-12-21T07:30:00-05:00"
+}
+```
+
+`kcal` and `protein_g` are optional: send them only if the source already knows the numbers, otherwise leave them out and the coach's estimate fills them in. A repeat POST with the same `id` returns `duplicate`. Without `"kind"` (or with `"kind": "activity"`) the payload is an activity, so existing watch integrations keep working unchanged. Meals typed in Telegram are logged by the coach itself through its `log_meal` tool — same estimates, same table.
 
 ## Slack (optional)
 

@@ -1,24 +1,37 @@
 # Athlete
 
-Sam (fictional). Late 30s, runs before work most days. Running for fitness and headspace; one
-goal race a year.
+Devin. 45, male, 6 ft (183 cm), 230 lb (104.3 kg) at the start of this program.
 
-## History
+## The knees
 
-- Ran a 10K last spring, about 55 minutes. A few half-marathon builds over the years.
-- Calves tighten when weekly volume jumps quickly.
+- Patellofemoral pain syndrome (runner's knee), professionally diagnosed. Running hurts; the
+  program changed because of it.
+- Strength is the treatment: quads, hamstrings, glutes, hips, calves, two to three times a week.
+- No running, no loaded deep knee flexion, no stairs as exercise, no downhill. The physio owns
+  the return-to-running call.
+- A former runner — the running history in the coaching memory is real history, not current plan.
 
 ## What tends to go wrong
 
-- Easy days drift into tempo pace.
 - Strength is the first thing cut in a busy week.
-- The long run gets pushed to Sunday evening and then skipped.
+- Eating reports go quiet on weekends.
+- Protein at breakfast is rare.
 
 ## What works
 
-- Kit laid out the night before; a run decided the evening before happens.
 - Short, direct messages. Name a pattern once; don't pile on.
+- Sessions decided the evening before happen.
+
+## Equipment
+
+- A bike (roads or trainer), a gym (machines, elliptical, weights), home dumbbells and bands,
+  and walking. No pool.
+
+## Food
+
+- Preferences and no-gos: to be filled in as they come up.
+- Typical day: to be learned from the reports.
 
 ## Calendar
 
-- Nothing fixed yet. Add travel and race dates here.
+- Nothing fixed yet. Add travel here.
