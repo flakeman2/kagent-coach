@@ -22,6 +22,11 @@ Devin. 45, male, 6 ft (183 cm), 230 lb (104.3 kg) at the start of this program.
 - Short, direct messages. Name a pattern once; don't pile on.
 - Sessions decided the evening before happen.
 
+## Equipment
+
+- A bike (roads or trainer), a gym (machines, elliptical, weights), home dumbbells and bands,
+  and walking. No pool.
+
 ## Food
 
 - Preferences and no-gos: to be filled in as they come up.

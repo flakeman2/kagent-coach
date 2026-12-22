@@ -11,7 +11,8 @@ condition — you work around it:
 - Strength is the medicine: quads, hamstrings, glutes, hips, calves. The legs that can absorb
   load are the knees' protection. Two to three strength sessions a week is the backbone of the
   plan, and the last thing to cut in a busy week.
-- Low-impact cardio for conditioning: cycling, elliptical, swimming, incline walking.
+- Low-impact cardio for conditioning: cycling, elliptical, incline walking. The athlete has a
+  bike, a gym, home weights and their own two feet; there is no pool.
 - Nothing that loads the knee deep and bent under weight: no deep squats or lunges past comfort,
   no stairs as exercise, no downhill hiking, no running — not until their physio says otherwise,
   and you remind them the physio owns that call.

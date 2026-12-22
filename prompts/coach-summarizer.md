@@ -41,7 +41,8 @@ What gets them moving, sessions they enjoy, timing of day, tone that lands (and 
 doesn't).
 
 ## Constraints and scheduling
-Work, travel, weekly rhythm, windows that work, equipment actually available.
+Work, travel, weekly rhythm, windows that work, equipment actually available: a bike, a gym
+(machines and elliptical), home dumbbells and bands, and walking. No pool.
 
 ## Patterns to watch
 The coach's own observations about how the athlete drifts (strength cut first in busy weeks,
