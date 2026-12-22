@@ -29,8 +29,16 @@ BACKOFF_S = 5         # after a transport error, before the next poll
 
 
 def _call(token: str, method: str, **kw) -> dict:
-    r = httpx.post(API.format(token=token, method=method), timeout=SEND_TIMEOUT_S, **kw)
-    r.raise_for_status()
+    try:
+        r = httpx.post(API.format(token=token, method=method), timeout=SEND_TIMEOUT_S, **kw)
+        r.raise_for_status()
+    except httpx.HTTPStatusError as e:
+        # The default traceback prints the full request URL - which contains the bot
+        # token. Log only the method and the status; `from None` keeps the original
+        # (URL-bearing) exception out of any traceback that reaches a pod log.
+        raise RuntimeError(f"telegram {method}: HTTP {e.response.status_code}") from None
+    except httpx.HTTPError as e:
+        raise RuntimeError(f"telegram {method}: {type(e).__name__}") from None
     d = r.json()
     if not d.get("ok"):
         raise RuntimeError(f"telegram {method} failed: {d.get('description')}")
