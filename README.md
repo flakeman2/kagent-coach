@@ -107,6 +107,19 @@ Same endpoint, `"kind": "meal"`. The description is free text — the coach esti
 
 `kcal` and `protein_g` are optional: send them only if the source already knows the numbers, otherwise leave them out and the coach's estimate fills them in. A repeat POST with the same `id` returns `duplicate`. Without `"kind"` (or with `"kind": "activity"`) the payload is an activity, so existing watch integrations keep working unchanged. Meals typed in Telegram are logged by the coach itself through its `log_meal` tool — same estimates, same table.
 
+## The bot's icon
+
+`assets/bot-icon.png` is the coach's face — the canonical image for the bot in any chat
+platform. Applying it is manual because neither platform lets a bot set its own picture:
+
+- **Telegram**: message [@BotFather](https://t.me/botfather) `/setuserpic`, pick the bot,
+  send `assets/bot-icon.png` when prompted.
+- **Slack**: the app's icon lives in the app configuration (Basic Information → Display
+  Information → App icon); upload the same file.
+
+Both platforms recompress and round the image themselves; the file is 600x600 PNG, which
+covers Telegram's ~640px avatar ceiling and Slack's 512x512 guidance with room.
+
 ## Slack (optional)
 
 1. Create a Slack app and turn on **Socket Mode**. Create an app-level token with `connections:write`; that is the `xapp-` token.
