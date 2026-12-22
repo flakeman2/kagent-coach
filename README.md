@@ -11,7 +11,7 @@ The coach is an **exercise and nutrition coach**: the athlete has patellofemoral
 ```mermaid
 flowchart LR
   watch["Your watch / app / script"] -- "POST /event (JSON)" --> svc
-  cron["CronJob 06:30<br/>coach send-event morning"] -- A2A --> agent
+  cron["CronJob 06:00<br/>coach send-event morning"] -- A2A --> agent
   slack["Slack (Socket Mode)<br/>coach slack"] <-- "A2A, reply in thread" --> agent
   subgraph coachns["namespace coach"]
     svc["coach serve<br/>MCP tools + webhook"]
