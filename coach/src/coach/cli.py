@@ -3,6 +3,7 @@
   serve                MCP tools + POST /event webhook (the coach Deployment)
   send-event <name>    a scheduled turn: prompts/events/<name>.md, or free text (the CronJob)
   chat <text>          talk to the coach as the athlete, print the reply (no Slack needed)
+  telegram             Telegram bot: chat from the phone, replies + scheduled posts (a Deployment)
   slack                Slack Socket Mode bot (only deployed when Slack tokens are configured)
   seed [file|-]        replace activities with demo history (JSON list, see demo-data/)
   memory               print the session's transcript, read back over the gateway
@@ -101,6 +102,7 @@ def main(argv: list[str] | None = None) -> int:
     ev.add_argument("text", help="event name from prompts/events/ (e.g. morning) or free text")
     ch = sub.add_parser("chat")
     ch.add_argument("text")
+    sub.add_parser("telegram")
     sub.add_parser("slack")
     sd = sub.add_parser("seed")
     sd.add_argument("file", nargs="?", default="-")
@@ -121,6 +123,10 @@ def main(argv: list[str] | None = None) -> int:
         scheduled_turn(s, store, Poster(s), a.text)
     elif a.mode == "chat":
         print(ask_coach(store, s.a2a_url, s.session, a.text))
+    elif a.mode == "telegram":
+        from .telegram_bot import run
+
+        run(s, store)
     elif a.mode == "slack":
         from .slack_bot import run
 
