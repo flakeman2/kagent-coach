@@ -22,11 +22,17 @@ class Settings:
     slack_app_token: str
     slack_channel_id: str
     slack_user_id: str
+    telegram_bot_token: str
+    telegram_chat_id: str
     port: int
 
     @property
     def slack_enabled(self) -> bool:
         return bool(self.slack_bot_token and (self.slack_channel_id or self.slack_user_id))
+
+    @property
+    def telegram_enabled(self) -> bool:
+        return bool(self.telegram_bot_token and self.telegram_chat_id)
 
 
 def load() -> Settings:
@@ -43,5 +49,7 @@ def load() -> Settings:
         slack_app_token=e("SLACK_APP_TOKEN", ""),
         slack_channel_id=e("SLACK_CHANNEL_ID", ""),
         slack_user_id=e("SLACK_USER_ID", ""),
+        telegram_bot_token=e("TELEGRAM_BOT_TOKEN", ""),
+        telegram_chat_id=e("TELEGRAM_CHAT_ID", ""),
         port=int(e("PORT", "8080")),
     )
