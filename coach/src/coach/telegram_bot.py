@@ -11,6 +11,8 @@ conversation.
 from __future__ import annotations
 
 import logging
+import signal
+import sys
 import time
 
 import httpx
@@ -90,10 +92,22 @@ def _answer(s: Settings, store: Store, msg: dict) -> None:
         log.exception("telegram reply failed; the reply was:\n%s", reply)
 
 
+def install_sigterm_exit() -> None:
+    """Exit on SIGTERM.
+
+    The bot is the container's PID 1, and the kernel DROPS unhandled signals to
+    PID 1 - only a handler the process installs itself can stop it. Without this,
+    a rolling update keeps both the old and the new pod polling until SIGKILL
+    ends the termination grace, and the new pod eats 409s the whole time.
+    """
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+
+
 def run(s: Settings, store: Store) -> None:
     if not (s.telegram_bot_token and s.telegram_chat_id):
         raise SystemExit("telegram mode needs TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID "
                          "(chat with the bot once, then read the id from getUpdates)")
+    install_sigterm_exit()
     log.info("telegram bot starting (chat %s)", s.telegram_chat_id)
     offset = 0
     while True:
