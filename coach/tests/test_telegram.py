@@ -77,6 +77,26 @@ def test_send_message_raises_on_api_error(monkeypatch):
         telegram_bot.send_message("123:abc", "424242", "hi")
 
 
+class _HttpErr(Exception):
+    pass
+
+
+def test_transport_errors_never_carry_the_token(monkeypatch):
+    """A 409 (two pollers during a rollout) once printed the token in the pod log via
+    httpx's URL-bearing traceback. Errors must carry method and status only."""
+    import httpx as _httpx
+
+    def boom(url, json=None, timeout=None, params=None):
+        resp = _httpx.Response(409, request=_httpx.Request("POST", url))
+        resp.raise_for_status()
+
+    monkeypatch.setattr(telegram_bot.httpx, "post", boom)
+    with pytest.raises(RuntimeError) as ei:
+        telegram_bot._call("123:abc", "getUpdates")
+    assert "123:abc" not in str(ei.value) and "api.telegram.org" not in str(ei.value)
+    assert str(ei.value) == "telegram getUpdates: HTTP 409"
+
+
 # --- the poster sink: scheduled messages reach the phone ------------------------------------------
 
 
