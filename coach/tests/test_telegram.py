@@ -140,3 +140,16 @@ def test_poster_survives_a_telegram_failure(capsys):
         p.post("Today: 55 min easy.", kind="morning")  # must not raise
     finally:
         poster_mod.send_message = real
+
+
+def test_sigterm_handler_is_installed(monkeypatch):
+    """The bot runs as the container's PID 1: the kernel DROPS unhandled SIGTERM
+    for PID 1, so without an explicit handler a rolling update keeps the old pod
+    polling until SIGKILL ends the 330s grace."""
+    import signal as _signal
+
+    installed = []
+    monkeypatch.setattr(_signal, "signal", lambda sig, handler: installed.append((sig, handler)))
+    telegram_bot.install_sigterm_exit()
+    assert installed and installed[0][0] == _signal.SIGTERM
+    assert callable(installed[0][1])
