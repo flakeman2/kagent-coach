@@ -153,3 +153,21 @@ def test_sigterm_handler_is_installed(monkeypatch):
     telegram_bot.install_sigterm_exit()
     assert installed and installed[0][0] == _signal.SIGTERM
     assert callable(installed[0][1])
+
+
+def test_confirm_updates_acks_before_any_turn_work(monkeypatch):
+    """Updates must be acknowledged immediately (offset past them, zero timeout),
+    so a pod replaced mid-turn cannot get the athlete's message redelivered."""
+    calls = []
+    monkeypatch.setattr(telegram_bot, "_call", lambda token, method, **kw: calls.append((method, kw)))
+    telegram_bot.confirm_updates("123:abc", [{"update_id": 41}, {"update_id": 42}])
+    assert calls == [("getUpdates", {"params": {"timeout": 0, "offset": 43}})]
+    telegram_bot.confirm_updates("123:abc", [])  # nothing to confirm: no extra call
+    assert len(calls) == 1
+
+
+def test_confirm_updates_survives_a_failure(monkeypatch):
+    def boom(token, method, **kw):
+        raise RuntimeError("network down")
+
+    monkeypatch.setattr(telegram_bot, "_call", boom)  # must not raise
