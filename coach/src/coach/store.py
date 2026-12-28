@@ -109,7 +109,12 @@ class Store:
         self.tz = tz
 
     def conn(self) -> psycopg.Connection:
-        return psycopg.connect(self.url, row_factory=dict_row, autocommit=True)
+        # connect_timeout bounds every DB connect: libpq's blocking connect runs in C and
+        # never returns to Python, so not even a signal handler can fire while it hangs.
+        # Found live 2026-12-28: a telegram pod went silent for 19 minutes (most plausible
+        # candidate: an unbounded connect wedged in libpq) and had to be SIGKILLed at the
+        # end of the termination grace because SIGTERM could not reach it.
+        return psycopg.connect(self.url, row_factory=dict_row, autocommit=True, connect_timeout=10)
 
     def migrate(self) -> None:
         with self.conn() as c:
@@ -277,7 +282,7 @@ class Store:
 
     @contextlib.contextmanager
     def turn_lock(self, wait_s: int = 900):
-        c = psycopg.connect(self.url, autocommit=True)
+        c = psycopg.connect(self.url, autocommit=True, connect_timeout=10)
         try:
             deadline = time.monotonic() + wait_s
             while not c.execute("SELECT pg_try_advisory_lock(%s)", (TURN_LOCK_KEY,)).fetchone()[0]:
