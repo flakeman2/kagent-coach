@@ -7,6 +7,7 @@ kagent session. That session's compaction summary is the coach's long-term memor
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 
 import httpx
@@ -35,6 +36,9 @@ A2A_HEADERS = {"A2A-Version": "1.0"}
 ROLE_USER = "ROLE_USER"
 STATE_COMPLETED = "TASK_STATE_COMPLETED"
 STATE_INPUT_REQUIRED = "TASK_STATE_INPUT_REQUIRED"
+TERMINAL_STATES = (STATE_COMPLETED, "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED")
+CONFLICT_RETRY_S = 30    # a conflict means the session is busy; give it a beat
+CONFLICT_POLL_S = 15     # then poll the conflicted send's task at this interval
 
 
 class CoachError(RuntimeError):
@@ -51,17 +55,66 @@ def _rpc(url: str, method: str, params: dict) -> dict:
     return d.get("result") or {}
 
 
-def _send(url: str, session: str, parts: list[dict], task_id: str | None = None) -> dict:
-    msg = {"role": ROLE_USER, "messageId": str(uuid.uuid4()), "contextId": session, "parts": parts}
-    if task_id:
-        msg["taskId"] = task_id
+def _unwrap(result: dict) -> dict:
     # SendMessage's result is a oneof that marshals in a single-key envelope:
     # {"task": {...}} or {"message": {...}}. Unwrap it so callers see the Task.
-    result = _rpc(url, "SendMessage", {"message": msg})
     for key in ("task", "message"):
         if isinstance(result.get(key), dict):
             return result[key]
     return result
+
+
+def _find_task_by_message(url: str, session: str, message_id: str) -> dict | None:
+    """The task (if any) whose history carries our messageId - the only safe way
+    to recognize a conflicted send that still executed, instead of resending and
+    duplicating the turn."""
+    for t in list_turns(url, session):
+        for m in t.get("history") or []:
+            if m.get("messageId") == message_id:
+                return t
+    return None
+
+
+def _wait_for_terminal(url: str, task: dict) -> dict:
+    deadline = time.monotonic() + TURN_TIMEOUT_S
+    while True:
+        state = (task.get("status") or {}).get("state")
+        if state in TERMINAL_STATES:
+            return task
+        if time.monotonic() > deadline:
+            raise CoachError(f"coach task {task.get('id')} stuck in {state!r} after a conflict")
+        time.sleep(CONFLICT_POLL_S)
+        task = _rpc(url, "GetTask", {"id": task["id"]})
+
+
+def _send(url: str, session: str, parts: list[dict], task_id: str | None = None) -> dict:
+    message_id = str(uuid.uuid4())
+    msg = {"role": ROLE_USER, "messageId": message_id, "contextId": session, "parts": parts}
+    if task_id:
+        msg["taskId"] = task_id
+    try:
+        return _unwrap(_rpc(url, "SendMessage", {"message": msg}))
+    except CoachError as e:
+        if "resource conflict" not in str(e):
+            raise
+        # The session is busy (another turn, or post-turn compaction). The
+        # gateway's send is at-least-once, so the message may STILL have been
+        # accepted - resending blind would duplicate the turn. Find our task by
+        # messageId and wait for it; resend once, with the same messageId, only
+        # if it never landed.
+        t = _find_task_by_message(url, session, message_id)
+        if t is not None:
+            return _wait_for_terminal(url, t)
+        time.sleep(CONFLICT_RETRY_S)
+        try:
+            return _unwrap(_rpc(url, "SendMessage", {"message": msg}))
+        except CoachError as e2:
+            if "resource conflict" not in str(e2):
+                raise
+            t = _find_task_by_message(url, session, message_id)
+            if t is None:
+                raise
+            return _wait_for_terminal(url, t)
 
 
 def list_turns(url: str, session: str) -> list[dict]:

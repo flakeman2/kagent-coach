@@ -240,3 +240,72 @@ def test_meal_endpoint(client):
     assert client.post("/event", json={"kind": "dessert", "description": "x"}).status_code == 422
     # no kind (or None): still an activity path - watch integrations keep working
     assert client.post("/event", json={"duration_min": -5}).json()["error"] == "invalid activity"
+
+
+# --- a conflicted send: at-least-once means it may still have executed ----------------------------
+
+SESSION = "01a29be6-808e-7624-be31-39ea541b7854"
+
+
+
+def test_send_recovers_a_conflict_by_message_id(monkeypatch):
+    """A resource conflict means the session is busy - but the gateway may still
+    have accepted the send. Resending blind duplicates the turn (seen live
+    2026-12-28); the recovery must find the task by messageId and wait for it."""
+    import uuid as _uuid
+
+    fixed = _uuid.UUID("00000000-0000-4000-8000-000000000001")
+    monkeypatch.setattr(a2a.uuid, "uuid4", lambda: fixed)
+
+    working = {"id": "t9", "status": {"state": "TASK_STATE_WORKING"},
+               "history": [{"role": "ROLE_USER", "messageId": str(fixed), "parts": []}]}
+    done = {"id": "t9", "status": {"state": "TASK_STATE_COMPLETED"},
+            "history": [{"role": "ROLE_USER", "messageId": str(fixed), "parts": []}],
+            "artifacts": [{"parts": [{"text": "recovered"}]}]}
+
+    rpc_calls = []
+
+    def fake_rpc(url, method, params):
+        rpc_calls.append((method, params))
+        if len(rpc_calls) == 1:
+            raise a2a.CoachError("a2a error: resource conflict")
+        assert method == "GetTask" and params == {"id": "t9"}
+        return done
+
+    monkeypatch.setattr(a2a, "_rpc", fake_rpc)
+    monkeypatch.setattr(a2a, "list_turns", lambda url, session: [working])
+    monkeypatch.setattr(a2a.time, "sleep", lambda s: None)
+    result = a2a._send("http://x", SESSION, [{"text": "hi"}])
+    assert a2a.reply_text(result) == "recovered"
+    assert [m for m, _ in rpc_calls] == ["SendMessage", "GetTask"]  # no resend ever happened
+
+
+def test_send_resends_once_when_the_conflicted_send_never_lands(monkeypatch):
+    import uuid as _uuid
+
+    fixed = _uuid.UUID("00000000-0000-4000-8000-000000000002")
+    monkeypatch.setattr(a2a.uuid, "uuid4", lambda: fixed)
+
+    rpc_calls = []
+
+    def fake_rpc(url, method, params):
+        rpc_calls.append((method, params))
+        if len(rpc_calls) == 1:
+            raise a2a.CoachError("a2a error: resource conflict")
+        assert method == "SendMessage" and params["message"]["messageId"] == str(fixed)
+        return {"task": {"id": "t10", "status": {"state": "TASK_STATE_COMPLETED"}}}
+
+    monkeypatch.setattr(a2a, "_rpc", fake_rpc)
+    monkeypatch.setattr(a2a, "list_turns", lambda url, session: [])
+    monkeypatch.setattr(a2a.time, "sleep", lambda s: None)
+    result = a2a._send("http://x", SESSION, [{"text": "hi"}])
+    assert result["id"] == "t10"  # same messageId on the resend, never a fresh uuid
+
+
+def test_send_reraises_other_errors_untouched(monkeypatch):
+    def fake_rpc(url, method, params):
+        raise a2a.CoachError("a2a error: method not found")
+
+    monkeypatch.setattr(a2a, "_rpc", fake_rpc)
+    with pytest.raises(a2a.CoachError, match="method not found"):
+        a2a._send("http://x", SESSION, [{"text": "hi"}])

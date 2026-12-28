@@ -103,6 +103,27 @@ def install_sigterm_exit() -> None:
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 
 
+def confirm_updates(token: str, updates: list[dict]) -> None:
+    """Acknowledge updates immediately, BEFORE any turn runs.
+
+    Telegram redelivers every update until it is confirmed by an offset. The old
+    flow confirmed on the next long poll - after the coach's turn, up to 90
+    seconds later - so a pod replaced mid-turn (a rolling update, a node event)
+    re-delivered the athlete's message and the session ran the same turn twice.
+    Seen live 2026-12-28; the coach's duplicate guard caught it, but the
+    spurious second turn still collided with the next message. The trade is
+    deliberate: an unconfirmed-but-processed message can now be lost instead of
+    duplicated, and a lost reply is the athlete's cue to resend.
+    """
+    if not updates:
+        return
+    offset = max(u["update_id"] for u in updates) + 1
+    try:
+        _call(token, "getUpdates", params={"timeout": 0, "offset": offset})
+    except Exception:  # noqa: BLE001 - best effort; worst case is the old redelivery behavior
+        log.warning("could not confirm updates; they may be redelivered")
+
+
 def run(s: Settings, store: Store) -> None:
     if not (s.telegram_bot_token and s.telegram_chat_id):
         raise SystemExit("telegram mode needs TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID "
@@ -119,7 +140,9 @@ def run(s: Settings, store: Store) -> None:
             log.exception("getUpdates failed; backing off %ss", BACKOFF_S)
             time.sleep(BACKOFF_S)
             continue
+        if updates:
+            offset = max(u["update_id"] for u in updates) + 1
+            confirm_updates(s.telegram_bot_token, updates)
         for u in updates:
-            offset = max(offset, u["update_id"] + 1)
             if accept(u, s):
                 _answer(s, store, u["message"])
