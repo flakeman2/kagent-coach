@@ -309,3 +309,66 @@ def test_send_reraises_other_errors_untouched(monkeypatch):
     monkeypatch.setattr(a2a, "_rpc", fake_rpc)
     with pytest.raises(a2a.CoachError, match="method not found"):
         a2a._send("http://x", SESSION, [{"text": "hi"}])
+
+
+def test_send_retries_not_accepted_with_the_same_message_id(monkeypatch):
+    """KAGENT_SEND_NOT_ACCEPTED proves no dispatch occurred, so a plain retry is
+    safe (seen live 2026-12-29 after a failed post-turn compaction left the
+    session runtime unavailable for hours). No ListTasks lookup is needed."""
+    calls = []
+
+    def fake_rpc(url, method, params):
+        calls.append((method, params))
+        if len(calls) < 3:
+            raise a2a.CoachError(
+                "a2a error: input was not accepted; retry after the session becomes available")
+        return {"task": {"id": "t11", "status": {"state": "TASK_STATE_COMPLETED"},
+                         "artifacts": [{"parts": [{"text": "here"}]}]}}
+
+    monkeypatch.setattr(a2a, "_rpc", fake_rpc)
+    sleeps = []
+    monkeypatch.setattr(a2a.time, "sleep", lambda s: sleeps.append(s))
+    result = a2a._send("http://x", SESSION, [{"text": "hi"}])
+    assert a2a.reply_text(result) == "here"
+    assert [m for m, _ in calls] == ["SendMessage"] * 3
+    assert len({p["message"]["messageId"] for _, p in calls}) == 1
+    assert sleeps == [1, 2]
+
+
+def test_send_gives_up_after_bounded_not_accepted_retries(monkeypatch):
+    calls = []
+
+    def fake_rpc(url, method, params):
+        calls.append(method)
+        raise a2a.CoachError("a2a error: input was not accepted; retry after the session becomes available")
+
+    monkeypatch.setattr(a2a, "_rpc", fake_rpc)
+    monkeypatch.setattr(a2a.time, "sleep", lambda s: None)
+    with pytest.raises(a2a.CoachError, match="input was not accepted"):
+        a2a._send("http://x", SESSION, [{"text": "hi"}])
+    assert len(calls) == len(a2a.NOT_ACCEPTED_BACKOFF_S) + 1
+
+
+def test_send_not_accepted_then_conflict_uses_conflict_recovery(monkeypatch):
+    import uuid as _uuid
+
+    fixed = _uuid.UUID("00000000-0000-4000-8000-000000000003")
+    monkeypatch.setattr(a2a.uuid, "uuid4", lambda: fixed)
+    calls = []
+
+    def fake_rpc(url, method, params):
+        calls.append((method, params))
+        if len(calls) == 1:
+            raise a2a.CoachError("a2a error: input was not accepted; retry after the session becomes available")
+        if len(calls) == 2:
+            raise a2a.CoachError("a2a error: resource conflict")
+        return {"task": {"id": "t12", "status": {"state": "TASK_STATE_COMPLETED"},
+                         "artifacts": [{"parts": [{"text": "recovered"}]}]}}
+
+    monkeypatch.setattr(a2a, "_rpc", fake_rpc)
+    monkeypatch.setattr(a2a, "list_turns", lambda url, session: [])
+    monkeypatch.setattr(a2a.time, "sleep", lambda s: None)
+    result = a2a._send("http://x", SESSION, [{"text": "hi"}])
+    assert a2a.reply_text(result) == "recovered"
+    assert [m for m, _ in calls] == ["SendMessage", "SendMessage", "SendMessage"]
+    assert len({p["message"]["messageId"] for _, p in calls}) == 1

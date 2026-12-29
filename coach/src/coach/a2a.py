@@ -39,6 +39,12 @@ STATE_INPUT_REQUIRED = "TASK_STATE_INPUT_REQUIRED"
 TERMINAL_STATES = (STATE_COMPLETED, "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED")
 CONFLICT_RETRY_S = 30    # a conflict means the session is busy; give it a beat
 CONFLICT_POLL_S = 15     # then poll the conflicted send's task at this interval
+# kagent's ErrSendNotAccepted ("input was not accepted; retry after the session
+# becomes available", reason KAGENT_SEND_NOT_ACCEPTED, retryAfterMs 100) proves
+# NO dispatch occurred, so a plain retry is safe - unlike a resource conflict,
+# which is at-least-once and needs the messageId lookup. The actor may be
+# resuming or recovering from a crash, so give it ~70s rather than 100ms.
+NOT_ACCEPTED_BACKOFF_S = (1, 2, 3, 5, 8, 10, 10, 10, 10, 10)
 
 
 class CoachError(RuntimeError):
@@ -87,34 +93,49 @@ def _wait_for_terminal(url: str, task: dict) -> dict:
         task = _rpc(url, "GetTask", {"id": task["id"]})
 
 
+def _recover_conflict(url: str, session: str, msg: dict) -> dict:
+    """A resource conflict is at-least-once: find the send's task by messageId
+    and wait for it; resend once with the SAME messageId only if it never landed."""
+    message_id = msg["messageId"]
+    t = _find_task_by_message(url, session, message_id)
+    if t is not None:
+        return _wait_for_terminal(url, t)
+    time.sleep(CONFLICT_RETRY_S)
+    try:
+        return _unwrap(_rpc(url, "SendMessage", {"message": msg}))
+    except CoachError as e2:
+        if "resource conflict" not in str(e2):
+            raise
+        t = _find_task_by_message(url, session, message_id)
+        if t is None:
+            raise
+        return _wait_for_terminal(url, t)
+
+
 def _send(url: str, session: str, parts: list[dict], task_id: str | None = None) -> dict:
     message_id = str(uuid.uuid4())
     msg = {"role": ROLE_USER, "messageId": message_id, "contextId": session, "parts": parts}
     if task_id:
         msg["taskId"] = task_id
-    try:
-        return _unwrap(_rpc(url, "SendMessage", {"message": msg}))
-    except CoachError as e:
-        if "resource conflict" not in str(e):
-            raise
-        # The session is busy (another turn, or post-turn compaction). The
-        # gateway's send is at-least-once, so the message may STILL have been
-        # accepted - resending blind would duplicate the turn. Find our task by
-        # messageId and wait for it; resend once, with the same messageId, only
-        # if it never landed.
-        t = _find_task_by_message(url, session, message_id)
-        if t is not None:
-            return _wait_for_terminal(url, t)
-        time.sleep(CONFLICT_RETRY_S)
+    for delay in (*NOT_ACCEPTED_BACKOFF_S, None):
         try:
             return _unwrap(_rpc(url, "SendMessage", {"message": msg}))
-        except CoachError as e2:
-            if "resource conflict" not in str(e2):
-                raise
-            t = _find_task_by_message(url, session, message_id)
-            if t is None:
-                raise
-            return _wait_for_terminal(url, t)
+        except CoachError as e:
+            text = str(e)
+            if "input was not accepted" in text:
+                # No dispatch occurred (kagent's KAGENT_SEND_NOT_ACCEPTED). Keep
+                # the same messageId on every attempt: if a send somehow did land
+                # and this was a repeat, the id lets the gateway deduplicate
+                # instead of starting a second turn. Seen live 2026-12-29, when
+                # a failed post-turn compaction left the runtime unavailable.
+                if delay is None:
+                    raise
+                time.sleep(delay)
+                continue
+            if "resource conflict" in text:
+                return _recover_conflict(url, session, msg)
+            raise
+    raise AssertionError("unreachable")
 
 
 def list_turns(url: str, session: str) -> list[dict]:
